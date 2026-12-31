@@ -103,32 +103,105 @@ app.get('/api/health', async (_req,res) => {
 });
 
 app.post('/api/auth/register', authLimiter, async (req,res) => {
-  const email = cleanText(req.body?.email,254).toLowerCase();
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const name = cleanText(req.body?.displayName,80);
-  if (!validEmail(email) || password.length < 12) return res.status(400).json({ error:'Email tidak valid atau kata sandi kurang dari 12 karakter.' });
-  try {
-    const hash = await bcrypt.hash(password, 12);
-    const result = await pool.query(
-      'INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) RETURNING id,email,display_name',
-      [email,hash,name]
-    );
-    await setSession(res,result.rows[0]);
-    res.status(201).json({ user:result.rows[0] });
-  } catch (e) {
-    if (e.code === '23505') return res.status(409).json({ error:'Email sudah terdaftar.' });
-    res.status(500).json({ error:'Pendaftaran gagal.' });
-  }
+ const email=cleanText(req.body?.email,254).toLowerCase();
+ const password=typeof req.body?.password==='string'?req.body.password:'';
+ const name=cleanText(req.body?.displayName,80);
+ if(!validEmail(email)||password.length<12) return res.status(400).json({error:'Email tidak valid atau kata sandi kurang dari 12 karakter.'});
+ if(!smtpConfigured) return res.status(503).json({error:'SMTP email belum dikonfigurasi oleh pengelola.'});
+ try {
+  const hash=await bcrypt.hash(password,12);
+  const result=await pool.query('INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) RETURNING id,email,display_name',[email,hash,name]);
+  const token=await createAuthToken(result.rows[0].id,'verify_email');
+  const link=new URL('/?verify='+encodeURIComponent(token),origin||'http://localhost:'+port).toString();
+  await sendAuthEmail(email,'Verifikasi email CREATOR GOLD OS','<p>Silakan verifikasi email Anda:</p><p><a href="'+link+'">Verifikasi email</a></p><p>Tautan berlaku 30 menit.</p>');
+  res.status(201).json({message:'Pendaftaran berhasil. Periksa email untuk verifikasi sebelum masuk.'});
+ } catch(e) {
+  if(e.code==='23505') return res.status(409).json({error:'Email sudah terdaftar.'});
+  console.error('Registration email delivery failed');
+  res.status(500).json({error:'Akun mungkin sudah dibuat, tetapi email gagal dikirim. Gunakan Kirim Ulang Verifikasi.'});
+ }
 });
 
-app.post('/api/auth/login', authLimiter, async (req,res) => {
-  const email = cleanText(req.body?.email,254).toLowerCase();
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const result = await pool.query('SELECT id,email,display_name,password_hash FROM users WHERE email=$1',[email]);
-  const user = result.rows[0];
-  if (!user || !(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({ error:'Email atau kata sandi salah.' });
-  await setSession(res,user);
-  res.json({ user:{ id:user.id,email:user.email,display_name:user.display_name } });
+app.post('/api/auth/verify-email',authLimiter,async(req,res)=>{
+ const token=cleanText(req.body?.token,200);
+ if(!token) return res.status(400).json({error:'Token verifikasi wajib diisi.'});
+ const client=await pool.connect();
+ try {
+  await client.query('BEGIN');
+  const found=await client.query("SELECT id,user_id FROM user_auth_tokens WHERE token_hash=$1 AND purpose='verify_email' AND consumed_at IS NULL AND expires_at>now() FOR UPDATE",[hashToken(token)]);
+  if(!found.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'Tautan verifikasi tidak valid atau kedaluwarsa.'});}
+  const userId=found.rows[0].user_id;
+  await client.query('UPDATE users SET email_verified_at=COALESCE(email_verified_at,now()) WHERE id=$1',[userId]);
+  await client.query("UPDATE user_auth_tokens SET consumed_at=now() WHERE user_id=$1 AND purpose='verify_email' AND consumed_at IS NULL",[userId]);
+  await client.query('COMMIT');
+  res.json({ok:true,message:'Email berhasil diverifikasi. Silakan masuk.'});
+ } catch {await client.query('ROLLBACK');res.status(500).json({error:'Verifikasi gagal diproses.'});}
+ finally {client.release();}
+});
+
+app.post('/api/auth/resend-verification',authLimiter,async(req,res)=>{
+ const email=cleanText(req.body?.email,254).toLowerCase();
+ if(!validEmail(email)) return res.status(400).json({error:'Email tidak valid.'});
+ if(!smtpConfigured) return res.status(503).json({error:'SMTP email belum dikonfigurasi.'});
+ try {
+  const found=await pool.query('SELECT id,email_verified_at FROM users WHERE email=$1',[email]);
+  if(found.rowCount&&!found.rows[0].email_verified_at){
+   const id=found.rows[0].id;
+   await pool.query("UPDATE user_auth_tokens SET consumed_at=now() WHERE user_id=$1 AND purpose='verify_email' AND consumed_at IS NULL",[id]);
+   const token=await createAuthToken(id,'verify_email');
+   const link=new URL('/?verify='+encodeURIComponent(token),origin||'http://localhost:'+port).toString();
+   await sendAuthEmail(email,'Verifikasi email CREATOR GOLD OS','<p><a href="'+link+'">Verifikasi email</a></p><p>Tautan berlaku 30 menit.</p>');
+  }
+  res.json({message:'Jika akun memerlukan verifikasi, instruksi akan dikirim ke email tersebut.'});
+ } catch {res.status(500).json({error:'Email verifikasi belum dapat dikirim.'});}
+});
+
+app.post('/api/auth/forgot-password',authLimiter,async(req,res)=>{
+ const email=cleanText(req.body?.email,254).toLowerCase();
+ if(!validEmail(email)) return res.status(400).json({error:'Email tidak valid.'});
+ if(!smtpConfigured) return res.status(503).json({error:'SMTP email belum dikonfigurasi.'});
+ try {
+  const found=await pool.query('SELECT id FROM users WHERE email=$1 AND email_verified_at IS NOT NULL',[email]);
+  if(found.rowCount){
+   const id=found.rows[0].id;
+   await pool.query("UPDATE user_auth_tokens SET consumed_at=now() WHERE user_id=$1 AND purpose='reset_password' AND consumed_at IS NULL",[id]);
+   const token=await createAuthToken(id,'reset_password');
+   const link=new URL('/?reset='+encodeURIComponent(token),origin||'http://localhost:'+port).toString();
+   await sendAuthEmail(email,'Atur ulang kata sandi CREATOR GOLD OS','<p><a href="'+link+'">Atur ulang kata sandi</a></p><p>Tautan berlaku 30 menit. Jika bukan Anda, abaikan email ini.</p>');
+  }
+  res.json({message:'Jika email terdaftar dan terverifikasi, tautan pemulihan akan dikirim.'});
+ } catch {res.status(500).json({error:'Permintaan pemulihan belum dapat diproses.'});}
+});
+
+app.post('/api/auth/reset-password',authLimiter,async(req,res)=>{
+ const token=cleanText(req.body?.token,200);
+ const password=typeof req.body?.password==='string'?req.body.password:'';
+ if(!token||password.length<12) return res.status(400).json({error:'Token wajib diisi dan kata sandi baru minimal 12 karakter.'});
+ const client=await pool.connect();
+ try {
+  await client.query('BEGIN');
+  const found=await client.query("SELECT id,user_id FROM user_auth_tokens WHERE token_hash=$1 AND purpose='reset_password' AND consumed_at IS NULL AND expires_at>now() FOR UPDATE",[hashToken(token)]);
+  if(!found.rowCount){await client.query('ROLLBACK');return res.status(400).json({error:'Tautan pemulihan tidak valid atau kedaluwarsa.'});}
+  const userId=found.rows[0].user_id;
+  const passwordHash=await bcrypt.hash(password,12);
+  await client.query('UPDATE users SET password_hash=$1 WHERE id=$2',[passwordHash,userId]);
+  await client.query('UPDATE user_auth_tokens SET consumed_at=now() WHERE user_id=$1 AND consumed_at IS NULL',[userId]);
+  await client.query('UPDATE user_sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL',[userId]);
+  await client.query('COMMIT');
+  res.json({ok:true,message:'Kata sandi berhasil diubah. Silakan masuk kembali.'});
+ } catch {await client.query('ROLLBACK');res.status(500).json({error:'Kata sandi belum dapat diubah.'});}
+ finally {client.release();}
+});
+
+app.post('/api/auth/login',authLimiter,async(req,res)=>{
+ const email=cleanText(req.body?.email,254).toLowerCase();
+ const password=typeof req.body?.password==='string'?req.body.password:'';
+ const result=await pool.query('SELECT id,email,display_name,password_hash,email_verified_at FROM users WHERE email=$1',[email]);
+ const user=result.rows[0];
+ if(!user||!(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({error:'Email atau kata sandi salah.'});
+ if(!user.email_verified_at) return res.status(403).json({error:'Email belum diverifikasi. Periksa email atau kirim ulang verifikasi.'});
+ await setSession(res,user);
+ res.json({user:{id:user.id,email:user.email,display_name:user.display_name}});
 });
 app.post('/api/auth/logout', async (req,res) => {
   const token = req.cookies.cgo_session;
