@@ -27,7 +27,7 @@ Owner / Founder / Developer attribution: **Sigit Prabowo** (as provided by proje
 1. `npm install`
 2. Create PostgreSQL database.
 3. Apply `db/schema.sql` using your PostgreSQL admin console.
-4. Copy `.env.example` to `.env`; set `DATABASE_URL`, `JWT_SECRET` (random 32+ chars), `APP_ORIGIN=http://localhost:3000`, `COOKIE_SECURE=false`.
+4. Copy `.env.example` to `.env`; set `DATABASE_URL`, `APP_ORIGIN=http://localhost:3000`, `COOKIE_SECURE=false`.
 5. Set `NODE_ENV=development` and run `npm start`.
 6. Open `http://localhost:3000`.
 
