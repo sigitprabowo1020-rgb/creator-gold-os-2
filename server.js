@@ -78,9 +78,28 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Sesi tidak valid atau kedaluwarsa.' });
   }
 }
-function requireAdmin(req, res, next) {
-  if (req.userRole !== 'admin') return res.status(403).json({ error: 'Akses khusus administrator.' });
-  next();
+// Permission checks use explicit, active role grants; the legacy users.role
+// field is not sufficient to authorize privileged operations.
+function requirePermission(permissionKey) {
+  return async (req, res, next) => {
+    try {
+      const result = await pool.query(
+        `SELECT DISTINCT aur.role_key
+         FROM admin_user_roles aur
+         JOIN admin_role_permissions arp ON arp.role_key = aur.role_key
+         WHERE aur.user_id = $1
+           AND aur.revoked_at IS NULL
+           AND arp.permission_key = $2`,
+        [req.userId, permissionKey]
+      );
+      if (!result.rowCount) return res.status(403).json({ error: 'Anda tidak memiliki izin untuk tindakan ini.' });
+      req.adminRoles = result.rows.map(row => row.role_key);
+      next();
+    } catch {
+      // Fail closed when the ADMIN CONTROL migration has not been applied.
+      return res.status(503).json({ error: 'Kontrol hak akses belum siap. Hubungi pengelola.' });
+    }
+  };
 }
 const AUTH_TOKEN_MS = 30 * 60 * 1000;
 async function createAuthToken(userId,purpose) {
@@ -216,7 +235,25 @@ app.get('/api/auth/me', requireAuth, async (req,res) => {
   res.json({user:r.rows[0]});
 });
 
-app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req,res) => {
+app.get('/api/admin/me/permissions', requireAuth, async (req,res) => {
+  try {
+    const result = await pool.query(
+      `SELECT DISTINCT aur.role_key, arp.permission_key
+       FROM admin_user_roles aur
+       JOIN admin_role_permissions arp ON arp.role_key = aur.role_key
+       WHERE aur.user_id = $1 AND aur.revoked_at IS NULL
+       ORDER BY aur.role_key, arp.permission_key`,
+      [req.userId]
+    );
+    const roles = [...new Set(result.rows.map(row => row.role_key))];
+    res.setHeader('Cache-Control','no-store');
+    res.json({ roles, permissions: result.rows.map(row => row.permission_key) });
+  } catch {
+    res.status(503).json({ error: 'Kontrol hak akses belum siap. Hubungi pengelola.' });
+  }
+});
+
+app.get('/api/admin/overview', requireAuth, requirePermission('member.read'), async (_req,res) => {
   const [members, projects, payments] = await Promise.all([
     pool.query('SELECT count(*)::int AS total FROM users'),
     pool.query('SELECT count(*)::int AS total FROM projects'),
