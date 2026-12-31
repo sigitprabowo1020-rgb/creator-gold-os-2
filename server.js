@@ -44,7 +44,7 @@ app.use('/api', (req,res,next) => {
 
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const hashToken = (value) => crypto.createHash('sha256').update(value).digest('hex');
-async async function setSession(res, user) {
+async function setSession(res, user) {
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + SESSION_MS);
   await pool.query(
