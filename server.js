@@ -318,6 +318,15 @@ app.get('/api/wallet/ledger',requireAuth,async(req,res)=>{
 });
 
 /* WEB PUSH NOTIFICATIONS: browser subscriptions are private and bound to the signed-in account. */
+app.get('/api/push/status', requireAuth, async (_req,res) => {
+  if (!pushConfigured) return res.status(503).json({ready:false,reason:'VAPID_NOT_CONFIGURED',message:'Kunci notifikasi belum dipasang di server.'});
+  try {
+    await pool.query('SELECT id FROM push_subscriptions LIMIT 1');
+    return res.json({ready:true,message:'Konfigurasi notifikasi dan tabel database tersedia.'});
+  } catch {
+    return res.status(503).json({ready:false,reason:'PUSH_TABLE_NOT_READY',message:'Tabel notifikasi belum tersedia di database.'});
+  }
+});
 app.get('/api/push/public-key', (_req,res) => {
   if (!pushConfigured) return res.status(503).json({error:'Notifikasi belum dikonfigurasi oleh pengelola.'});
   res.setHeader('Cache-Control','public, max-age=300');
