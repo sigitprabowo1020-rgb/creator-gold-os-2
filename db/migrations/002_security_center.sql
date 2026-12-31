@@ -4,7 +4,7 @@
 
 CREATE TABLE IF NOT EXISTS security_audit_events (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  actor_user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+  actor_user_id UUID REFERENCES users(id) ON DELETE RESTRICT,
   event_type TEXT NOT NULL CHECK (length(event_type) BETWEEN 1 AND 100),
   target_type TEXT NOT NULL CHECK (length(target_type) BETWEEN 1 AND 80),
   target_id TEXT,
