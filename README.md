@@ -5,7 +5,9 @@ Owner / Founder / Developer attribution: **Sigit Prabowo** (as provided by proje
 ## What is implemented in code
 - Express server with Helmet, CORS, rate limits and JSON size limit.
 - PostgreSQL schema for users, projects, ideas, payments and append-only wallet ledger.
-- Password hashing with bcrypt; signed HttpOnly session cookie.
+- Password hashing with bcrypt; cryptographically random HttpOnly session cookie whose SHA-256 verifier is stored server-side for revocation.
+- Server-side session expiry and logout revocation; member/admin role field and admin-only overview endpoint.
+- API responses marked no-store and same-origin request-origin check for browser write requests.
 - Authenticated project and idea endpoints.
 - GOLD AI server endpoint using OpenAI Responses API; key stays server-side.
 - Xendit invoice creation and callback-token verification.
@@ -42,5 +44,6 @@ This package is an implementation foundation, not a deployed service. It has not
 - AI responses incur provider charges and must be budgeted/rate-limited.
 - Payment invoice route is a basic top-up flow, not a licensed stored-value/e-money service. Do not represent it as a bank account or withdrawable wallet. Legal, tax, consumer-protection and payment-provider review is required before production.
 - Xendit callback-token verification must be matched to the actual configured webhook method/account; test with provider test mode.
-- Add CSRF protection/origin validation for any cross-site deployment changes, email verification, password reset, account deletion, audit logging, admin roles, abuse monitoring, stronger schema validation, and automated tests before a public launch.
+- Email verification, password reset, account deletion, admin bootstrap, audit logging, abuse monitoring, stronger schema validation, CSRF tokens, and automated tests remain required before public launch.
+- After applying the updated schema, promote the verified owner account to admin manually with: `UPDATE users SET role='admin' WHERE email='YOUR_VERIFIED_OWNER_EMAIL';`. Never make a public registration form capable of selecting the admin role.
 - Never put private keys in browser code.
