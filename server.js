@@ -5,7 +5,6 @@ import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import pg from 'pg';
 import crypto from 'node:crypto';
 
@@ -38,24 +37,51 @@ app.use(express.static('public'));
 const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false });
 const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 90, standardHeaders: true, legacyHeaders: false });
 app.use('/api', apiLimiter);
+app.use('/api', (req,res,next) => {
+  res.setHeader('Cache-Control','no-store');
+  if (['POST','PUT','PATCH','DELETE'].includes(req.method) && req.path !== '/wallet/xendit-callback') {
+    const requestOrigin = req.get('origin');
+    if (requestOrigin && origin && requestOrigin !== origin) return res.status(403).json({error:'Origin tidak diizinkan.'});
+  }
+  next();
+});
 
-function setSession(res, user) {
-  const token = jwt.sign({ sub: user.id, email: user.email }, jwtSecret, { expiresIn: '7d', issuer: 'creator-gold-os' });
+const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+const hashToken = (value) => crypto.createHash('sha256').update(value).digest('hex');
+async function setSession(res, user) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const expiresAt = new Date(Date.now() + SESSION_MS);
+  await pool.query(
+    'INSERT INTO user_sessions(user_id, token_hash, expires_at) VALUES($1,$2,$3)',
+    [user.id, hashToken(token), expiresAt]
+  );
   res.cookie('cgo_session', token, {
     httpOnly: true, secure: process.env.COOKIE_SECURE !== 'false',
-    sameSite: 'strict', maxAge: 7 * 24 * 60 * 60 * 1000, path: '/'
+    sameSite: 'strict', maxAge: SESSION_MS, path: '/'
   });
 }
-function requireAuth(req, res, next) {
+async function requireAuth(req, res, next) {
   try {
     const token = req.cookies.cgo_session;
     if (!token) return res.status(401).json({ error: 'Silakan login.' });
-    const payload = jwt.verify(token, jwtSecret, { issuer: 'creator-gold-os' });
-    req.userId = payload.sub;
+    const result = await pool.query(
+      `SELECT s.user_id, u.email, u.role
+       FROM user_sessions s JOIN users u ON u.id=s.user_id
+       WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now()`,
+      [hashToken(token)]
+    );
+    if (!result.rowCount) return res.status(401).json({ error: 'Sesi tidak valid atau kedaluwarsa.' });
+    req.userId = result.rows[0].user_id;
+    req.userEmail = result.rows[0].email;
+    req.userRole = result.rows[0].role;
     next();
   } catch {
     return res.status(401).json({ error: 'Sesi tidak valid atau kedaluwarsa.' });
   }
+}
+function requireAdmin(req, res, next) {
+  if (req.userRole !== 'admin') return res.status(403).json({ error: 'Akses khusus administrator.' });
+  next();
 }
 function cleanText(value, max=2000) {
   return typeof value === 'string' ? value.trim().slice(0,max) : '';
@@ -78,7 +104,7 @@ app.post('/api/auth/register', authLimiter, async (req,res) => {
       'INSERT INTO users(email,password_hash,display_name) VALUES($1,$2,$3) RETURNING id,email,display_name',
       [email,hash,name]
     );
-    setSession(res,result.rows[0]);
+    await setSession(res,result.rows[0]);
     res.status(201).json({ user:result.rows[0] });
   } catch (e) {
     if (e.code === '23505') return res.status(409).json({ error:'Email sudah terdaftar.' });
@@ -92,14 +118,30 @@ app.post('/api/auth/login', authLimiter, async (req,res) => {
   const result = await pool.query('SELECT id,email,display_name,password_hash FROM users WHERE email=$1',[email]);
   const user = result.rows[0];
   if (!user || !(await bcrypt.compare(password,user.password_hash))) return res.status(401).json({ error:'Email atau kata sandi salah.' });
-  setSession(res,user);
+  await setSession(res,user);
   res.json({ user:{ id:user.id,email:user.email,display_name:user.display_name } });
 });
-app.post('/api/auth/logout', (_req,res) => { res.clearCookie('cgo_session',{path:'/'}); res.json({ok:true}); });
+app.post('/api/auth/logout', async (req,res) => {
+  const token = req.cookies.cgo_session;
+  if (token) await pool.query('UPDATE user_sessions SET revoked_at=now() WHERE token_hash=$1 AND revoked_at IS NULL',[hashToken(token)]);
+  res.clearCookie('cgo_session',{path:'/'});
+  res.setHeader('Cache-Control','no-store');
+  res.json({ok:true});
+});
 app.get('/api/auth/me', requireAuth, async (req,res) => {
-  const r = await pool.query('SELECT id,email,display_name,created_at FROM users WHERE id=$1',[req.userId]);
+  const r = await pool.query('SELECT id,email,display_name,role,created_at FROM users WHERE id=$1',[req.userId]);
   if (!r.rowCount) return res.status(401).json({error:'Akun tidak ditemukan.'});
   res.json({user:r.rows[0]});
+});
+
+app.get('/api/admin/overview', requireAuth, requireAdmin, async (_req,res) => {
+  const [members, projects, payments] = await Promise.all([
+    pool.query('SELECT count(*)::int AS total FROM users'),
+    pool.query('SELECT count(*)::int AS total FROM projects'),
+    pool.query("SELECT count(*)::int AS total FROM payments WHERE status='PAID'")
+  ]);
+  res.setHeader('Cache-Control','no-store');
+  res.json({ members:members.rows[0].total, projects:projects.rows[0].total, paidPayments:payments.rows[0].total });
 });
 
 app.get('/api/projects',requireAuth,async(req,res)=>{
