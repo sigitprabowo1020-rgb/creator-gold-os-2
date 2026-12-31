@@ -43,7 +43,9 @@ async function uploadMedia(){
 async function loadMedia(){
  try{
   const d=await api('/media');
-  $('mediaItems').innerHTML=d.items.map(x=>'<div class="box"><b>'+esc(x.title||'Tanpa judul')+'</b><p class="muted">'+esc(x.media_type)+' · '+(Number(x.size_bytes)/1048576).toFixed(2)+' MB</p><button onclick="viewMedia(\\''+x.id+'\\')">Lihat</button><button class="secondary" onclick="deleteMedia(\\''+x.id+'\\')">Hapus</button></div>').join('')||'<p class="muted">Belum ada media.</p>';
+  $('mediaItems').innerHTML=d.items.map(x=>'<div class="box"><b>'+esc(x.title||'Tanpa judul')+'</b><p class="muted">'+esc(x.media_type)+' · '+(Number(x.size_bytes)/1048576).toFixed(2)+' MB</p><button data-view="'+x.id+'">Lihat</button><button class="secondary" data-delete="'+x.id+'">Hapus</button></div>').join('')||'<p class="muted">Belum ada media.</p>';
+  document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',()=>viewMedia(b.dataset.view)));
+  document.querySelectorAll('[data-delete]').forEach(b=>b.addEventListener('click',()=>deleteMedia(b.dataset.delete)));
  }catch(e){$('mediaItems').textContent=e.message}
 }
 async function viewMedia(id){try{const d=await api('/media/'+id+'/url');window.open(d.url,'_blank','noopener')}catch(e){alert(e.message)}}
