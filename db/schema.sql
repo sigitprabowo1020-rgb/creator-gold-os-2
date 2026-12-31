@@ -85,3 +85,16 @@ CREATE TABLE IF NOT EXISTS user_auth_tokens (
 );
 CREATE INDEX IF NOT EXISTS user_auth_tokens_user_purpose_idx ON user_auth_tokens(user_id,purpose);
 CREATE INDEX IF NOT EXISTS user_auth_tokens_expiry_idx ON user_auth_tokens(expires_at);
+
+
+-- Browser push subscriptions; one endpoint belongs to one signed-in account.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth_key TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_user_idx ON push_subscriptions(user_id);
