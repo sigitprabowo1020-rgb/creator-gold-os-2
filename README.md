@@ -64,3 +64,14 @@ This package is an implementation foundation, not a deployed service. It has not
 - Account deletion, admin bootstrap, audit logging, abuse monitoring, stronger schema validation, CSRF tokens, and automated tests remain required before public launch.
 - After applying the updated schema and verifying the owner email, promote the owner account to admin manually with: `UPDATE users SET role='admin' WHERE email='YOUR_VERIFIED_OWNER_EMAIL';`. Never make a public registration form capable of selecting the admin role.
 - Never put private keys in browser code.
+
+
+## Web push notifications
+The repository includes browser subscription endpoints and a service worker for Web Push.
+1. Apply the additional `push_subscriptions` table from `db/schema.sql`.
+2. Install dependencies with `npm install` (includes `web-push`).
+3. Generate one VAPID key pair using `npx web-push generate-vapid-keys`. Store the public key as `VAPID_PUBLIC_KEY` and the private key as `VAPID_PRIVATE_KEY` in the server's secret settings. Set `VAPID_SUBJECT` to a monitored `mailto:` address or HTTPS contact URL. Never commit the private key.
+4. Deploy the updated server over HTTPS. Sign in, then press **Aktifkan Notifikasi** and allow the browser permission.
+5. An authenticated admin can send a broadcast using `POST /api/push/broadcast` with JSON `{"title":"...","body":"...","url":"/"}`. This endpoint is admin-only.
+6. iPhone/iPad: use Safari on iOS/iPadOS 16.4 or later, add the site to the Home Screen, launch it from the Home Screen icon, then allow notifications.
+The browser permission and subscription do not prove delivery; verify delivery on a real device after server secrets and deployment are configured. This repository change does not itself deploy the server or configure secrets.
