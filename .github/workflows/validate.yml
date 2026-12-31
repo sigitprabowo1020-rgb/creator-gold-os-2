@@ -4,8 +4,30 @@ on:
   push:
     branches: [main]
 jobs:
-  syntax:
+  syntax-and-smoke:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: creator_gold_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d creator_gold_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      NODE_ENV: test
+      PORT: 3000
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:5432/creator_gold_test
+      DATABASE_SSL: "false"
+      APP_ORIGIN: http://127.0.0.1:3000
+      COOKIE_SECURE: "false"
+      VAPID_SUBJECT: mailto:notifications@example.invalid
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -13,3 +35,22 @@ jobs:
           node-version: 20
       - run: npm install
       - run: node --check server.js
+      - name: Apply database schema
+        run: psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f db/schema.sql
+      - name: Start server and smoke-test API
+        shell: bash
+        run: |
+          eval "$(node --input-type=module -e 'import webpush from "web-push"; const k=webpush.generateVAPIDKeys(); console.log("VAPID_PUBLIC_KEY="+k.publicKey); console.log("VAPID_PRIVATE_KEY="+k.privateKey)')"
+          export VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY
+          node server.js > /tmp/creator-gold-server.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in {1..30}; do
+            if curl --silent --fail http://127.0.0.1:3000/api/health > /tmp/health.json; then break; fi
+            sleep 2
+          done
+          cat /tmp/health.json
+          grep -q '"database":"connected"' /tmp/health.json
+          curl --silent --fail http://127.0.0.1:3000/api/push/public-key | grep -q '"publicKey"'
+          test "$(curl --silent -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/push/status)" = "401"
+          echo "Backend, database, VAPID public-key endpoint, and authenticated readiness guard passed."
