@@ -7,12 +7,15 @@ import rateLimit from 'express-rate-limit';
 import bcrypt from 'bcryptjs';
 import pg from 'pg';
 import crypto from 'node:crypto';
+import nodemailer from 'nodemailer';
 
 const { Pool } = pg;
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const production = process.env.NODE_ENV === 'production';
 const origin = process.env.APP_ORIGIN;
+const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.SMTP_FROM);
+const mailer = smtpConfigured ? nodemailer.createTransport({host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==='true',auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS}}) : null;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : false,
@@ -78,6 +81,16 @@ async function requireAuth(req, res, next) {
 function requireAdmin(req, res, next) {
   if (req.userRole !== 'admin') return res.status(403).json({ error: 'Akses khusus administrator.' });
   next();
+}
+const AUTH_TOKEN_MS = 30 * 60 * 1000;
+async function createAuthToken(userId,purpose) {
+ const token=crypto.randomBytes(32).toString('base64url');
+ await pool.query('INSERT INTO user_auth_tokens(user_id,token_hash,purpose,expires_at) VALUES($1,$2,$3,$4)',[userId,hashToken(token),purpose,new Date(Date.now()+AUTH_TOKEN_MS)]);
+ return token;
+}
+async function sendAuthEmail(to,subject,html) {
+ if(!mailer) throw new Error('SMTP_NOT_CONFIGURED');
+ await mailer.sendMail({from:process.env.SMTP_FROM,to,subject,html});
 }
 function cleanText(value, max=2000) {
   return typeof value === 'string' ? value.trim().slice(0,max) : '';
