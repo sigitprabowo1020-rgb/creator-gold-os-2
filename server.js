@@ -314,5 +314,114 @@ app.get('/api/wallet/ledger',requireAuth,async(req,res)=>{
   res.json({items:r.rows});
 });
 
+
+/* MEDIA CENTER: private Supabase Storage via short-lived signed upload URLs.
+   The Supabase secret key is server-only. The app's own PostgreSQL session
+   remains the identity source; Supabase Auth users are not mixed with app users. */
+const mediaConfig = {
+  url: (process.env.SUPABASE_URL || '').replace(/\\/$/, ''),
+  secret: process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || ''
+};
+const mediaBuckets = {
+  image: { name: 'creator-photos', maxBytes: 10 * 1024 * 1024, types: new Set(['image/jpeg','image/png','image/webp','image/gif']) },
+  video: { name: 'creator-videos', maxBytes: 50 * 1024 * 1024, types: new Set(['video/mp4','video/webm','video/quicktime']) }
+};
+function mediaReady() { return Boolean(mediaConfig.url && mediaConfig.secret); }
+function encodeStoragePath(path) { return path.split('/').map(encodeURIComponent).join('/'); }
+async function storageRequest(path, options = {}) {
+  const response = await fetch(mediaConfig.url + '/storage/v1' + path, {
+    ...options,
+    headers: {
+      apikey: mediaConfig.secret,
+      Authorization: 'Bearer ' + mediaConfig.secret,
+      ...(options.headers || {})
+    }
+  });
+  return response;
+}
+app.post('/api/media/upload-url', requireAuth, async (req,res) => {
+  if (!mediaReady()) return res.status(503).json({error:'Supabase Storage belum dikonfigurasi di server.'});
+  const type = req.body?.mediaType === 'video' ? 'video' : req.body?.mediaType === 'image' ? 'image' : '';
+  const config = mediaBuckets[type];
+  const mime = cleanText(req.body?.contentType,100).toLowerCase();
+  const size = Number(req.body?.size);
+  if (!config || !config.types.has(mime) || !Number.isSafeInteger(size) || size < 1 || size > config.maxBytes) {
+    return res.status(400).json({error:'Jenis atau ukuran file tidak diizinkan.'});
+  }
+  const extensionByMime = {'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','video/mp4':'mp4','video/webm':'webm','video/quicktime':'mov'};
+  const path = req.userId + '/' + crypto.randomUUID() + '.' + extensionByMime[mime];
+  try {
+    const signed = await storageRequest('/object/upload/sign/' + config.name + '/' + encodeStoragePath(path), {
+      method:'POST',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({})
+    });
+    const data = await signed.json().catch(()=>({}));
+    if (!signed.ok || !data.token) return res.status(502).json({error:'Supabase gagal membuat tautan unggah sementara.'});
+    const uploadUrl = mediaConfig.url + '/storage/v1/object/upload/sign/' + config.name + '/' + encodeStoragePath(path) + '?token=' + encodeURIComponent(data.token);
+    res.json({bucket:config.name,path,token:data.token,uploadUrl,expiresInSeconds:7200});
+  } catch {
+    res.status(502).json({error:'Tidak dapat menghubungi Supabase Storage.'});
+  }
+});
+app.post('/api/media/complete', requireAuth, async (req,res) => {
+  if (!mediaReady()) return res.status(503).json({error:'Supabase Storage belum dikonfigurasi di server.'});
+  const bucket = cleanText(req.body?.bucket,40);
+  const path = cleanText(req.body?.path,300);
+  const title = cleanText(req.body?.title,120);
+  const mediaType = bucket === mediaBuckets.image.name ? 'image' : bucket === mediaBuckets.video.name ? 'video' : '';
+  if (!mediaType || !path.startsWith(req.userId + '/') || path.includes('..')) return res.status(400).json({error:'Lokasi media tidak valid.'});
+  try {
+    const check = await storageRequest('/object/authenticated/' + bucket + '/' + encodeStoragePath(path), {method:'HEAD'});
+    if (!check.ok) return res.status(400).json({error:'File belum ditemukan di penyimpanan. Unggah ulang sebelum menyimpan.'});
+    const mime = check.headers.get('content-type') || '';
+    const size = Number(check.headers.get('content-length') || 0);
+    const config = mediaBuckets[mediaType];
+    if (!config.types.has(mime) || !size || size > config.maxBytes) {
+      await storageRequest('/object/' + bucket + '/' + encodeStoragePath(path), {method:'DELETE'});
+      return res.status(400).json({error:'File tidak lolos pemeriksaan jenis atau ukuran.'});
+    }
+    const saved = await pool.query(
+      'INSERT INTO media_assets(user_id,bucket,path,title,media_type,mime_type,size_bytes) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,title,media_type,mime_type,size_bytes,created_at',
+      [req.userId,bucket,path,title,mediaType,mime,size]
+    );
+    res.status(201).json({item:saved.rows[0]});
+  } catch {
+    res.status(502).json({error:'Gagal memverifikasi atau mencatat file media.'});
+  }
+});
+app.get('/api/media', requireAuth, async (req,res) => {
+  const result = await pool.query('SELECT id,title,media_type,mime_type,size_bytes,created_at FROM media_assets WHERE user_id=$1 ORDER BY created_at DESC',[req.userId]);
+  res.json({items:result.rows});
+});
+app.get('/api/media/:id/url', requireAuth, async (req,res) => {
+  if (!mediaReady()) return res.status(503).json({error:'Supabase Storage belum dikonfigurasi di server.'});
+  const found = await pool.query('SELECT bucket,path FROM media_assets WHERE id=$1 AND user_id=$2',[req.params.id,req.userId]);
+  if (!found.rowCount) return res.status(404).json({error:'Media tidak ditemukan.'});
+  try {
+    const {bucket,path} = found.rows[0];
+    const signed = await storageRequest('/object/sign/' + bucket + '/' + encodeStoragePath(path), {
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expiresIn:300})
+    });
+    const data = await signed.json().catch(()=>({}));
+    if (!signed.ok || !(data.signedURL || data.signedUrl)) return res.status(502).json({error:'Tidak dapat membuat tautan lihat sementara.'});
+    const raw = data.signedURL || data.signedUrl;
+    const url = raw.startsWith('http') ? raw : mediaConfig.url + '/storage/v1' + (raw.startsWith('/') ? raw : '/' + raw);
+    res.json({url,expiresInSeconds:300});
+  } catch { res.status(502).json({error:'Layanan media tidak dapat dijangkau.'}); }
+});
+app.delete('/api/media/:id', requireAuth, async (req,res) => {
+  if (!mediaReady()) return res.status(503).json({error:'Supabase Storage belum dikonfigurasi di server.'});
+  const found = await pool.query('SELECT bucket,path FROM media_assets WHERE id=$1 AND user_id=$2',[req.params.id,req.userId]);
+  if (!found.rowCount) return res.status(404).json({error:'Media tidak ditemukan.'});
+  try {
+    const {bucket,path} = found.rows[0];
+    const removed = await storageRequest('/object/' + bucket + '/' + encodeStoragePath(path),{method:'DELETE'});
+    if (!removed.ok) return res.status(502).json({error:'File gagal dihapus dari penyimpanan.'});
+    await pool.query('DELETE FROM media_assets WHERE id=$1 AND user_id=$2',[req.params.id,req.userId]);
+    res.json({ok:true});
+  } catch { res.status(502).json({error:'Gagal menghapus media.'}); }
+});
+
 app.use((err,_req,res,_next)=>{ console.error('Unhandled request error');res.status(500).json({error:'Terjadi kesalahan server.'}); });
 app.listen(port,()=>console.log(`CREATOR GOLD OS listening on ${port}`));
