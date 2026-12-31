@@ -52,3 +52,36 @@ CREATE INDEX IF NOT EXISTS projects_user_created_idx ON projects(user_id, create
 CREATE INDEX IF NOT EXISTS ideas_user_created_idx ON ideas(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS ledger_user_created_idx ON wallet_ledger(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS payments_user_created_idx ON payments(user_id, created_at DESC);
+
+
+-- Authentication hardening: server-side revocable sessions and role-based access.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS role TEXT NOT NULL DEFAULT 'member';
+DO $$ BEGIN
+  ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('member','admin'));
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
+
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TIMESTAMPTZ NOT NULL,
+  revoked_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS user_sessions_user_idx ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS user_sessions_expiry_idx ON user_sessions(expires_at);
+
+-- Email verification and password recovery tokens; only token hashes are stored.
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified_at TIMESTAMPTZ;
+CREATE TABLE IF NOT EXISTS user_auth_tokens (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  purpose TEXT NOT NULL CHECK (purpose IN ('verify_email','reset_password')),
+  expires_at TIMESTAMPTZ NOT NULL,
+  consumed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS user_auth_tokens_user_purpose_idx ON user_auth_tokens(user_id,purpose);
+CREATE INDEX IF NOT EXISTS user_auth_tokens_expiry_idx ON user_auth_tokens(expires_at);
