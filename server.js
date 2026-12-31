@@ -319,7 +319,7 @@ app.get('/api/wallet/ledger',requireAuth,async(req,res)=>{
    The Supabase secret key is server-only. The app's own PostgreSQL session
    remains the identity source; Supabase Auth users are not mixed with app users. */
 const mediaConfig = {
-  url: (process.env.SUPABASE_URL || '').replace(/\\/$/, ''),
+  url: (process.env.SUPABASE_URL || '').replace(/\/$/, ''),
   secret: process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || ''
 };
 const mediaBuckets = {
