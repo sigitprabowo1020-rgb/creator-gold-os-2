@@ -13,7 +13,6 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 const production = process.env.NODE_ENV === 'production';
 const origin = process.env.APP_ORIGIN;
-const jwtSecret = process.env.JWT_SECRET;
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : false,
@@ -22,9 +21,6 @@ const pool = new Pool({
   connectionTimeoutMillis: 5000
 });
 
-if (production && (!jwtSecret || jwtSecret.length < 32)) {
-  throw new Error('JWT_SECRET must be set to a random secret of at least 32 characters.');
-}
 if (production && !origin) throw new Error('APP_ORIGIN must be set in production.');
 
 app.set('trust proxy', 1);
@@ -48,7 +44,7 @@ app.use('/api', (req,res,next) => {
 
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
 const hashToken = (value) => crypto.createHash('sha256').update(value).digest('hex');
-async function setSession(res, user) {
+async async function setSession(res, user) {
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = new Date(Date.now() + SESSION_MS);
   await pool.query(
