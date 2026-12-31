@@ -2,7 +2,7 @@
 *{box-sizing:border-box}body{margin:0;background:#090909;color:#f4f0e6;font:15px system-ui}header{padding:20px;border-bottom:1px solid #3c3320;color:#d6b35c;font-weight:900;letter-spacing:2px}main{max-width:850px;margin:auto;padding:20px}.box{background:#171717;border:1px solid #3b3322;border-radius:15px;padding:17px;margin:14px 0}h1,h2{color:#d6b35c}input,textarea,select{width:100%;padding:12px;margin:6px 0 12px;background:#080808;color:#fff;border:1px solid #555;border-radius:8px}button{padding:11px 14px;background:#d6b35c;color:#15110a;border:0;border-radius:8px;font-weight:bold;margin:4px;cursor:pointer}.secondary{background:#292929;color:#eee;border:1px solid #555}.muted{color:#aaa}.hidden{display:none}.tabs{display:flex;flex-wrap:wrap;gap:4px}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 </style></head><body><header>CREATOR GOLD OS <small style="display:block;color:#aaa;font-weight:400;letter-spacing:1px">OWNER / FOUNDER / DEVELOPER: SIGIT PRABOWO</small></header><main>
 <div id="auth" class="box"><h1>Masuk / Daftar</h1><label>Nama (untuk daftar)</label><input id="name" placeholder="Nama tampilan"><label>Email</label><input id="email" type="email" autocomplete="username"><label>Kata sandi (minimal 12 karakter)</label><input id="password" type="password" autocomplete="current-password"><button onclick="auth('register')">Daftar</button><button class="secondary" onclick="auth('login')">Masuk</button><button class="secondary" onclick="resendVerification()">Kirim Ulang Verifikasi</button><button class="secondary" onclick="forgotPassword()">Lupa Kata Sandi</button><p id="authMsg" class="muted"></p><div id="resetBox" class="hidden"><h2>Atur Ulang Kata Sandi</h2><label>Kata sandi baru (minimal 12 karakter)</label><input id="newPassword" type="password" autocomplete="new-password"><button onclick="resetPassword()">Simpan Kata Sandi Baru</button></div></div>
-<div id="app" class="hidden"><div class="box"><div id="who"></div><button class="secondary" onclick="logout()">Keluar</button><div class="tabs"><button onclick="tab('projects')">Proyek</button><button onclick="tab('ideas')">Studio</button><button onclick="tab('ai')">GOLD AI</button><button onclick="tab('wallet')">Wallet</button></div></div>
+<div id="app" class="hidden"><div class="box"><div id="who"></div><button class="secondary" onclick="logout()">Keluar</button><button id="pushButton" class="secondary" onclick="enablePush()">Aktifkan Notifikasi</button><p id="pushStatus" class="muted">Notifikasi belum diaktifkan pada perangkat ini.</p><div class="tabs"><button onclick="tab('projects')">Proyek</button><button onclick="tab('ideas')">Studio</button><button onclick="tab('ai')">GOLD AI</button><button onclick="tab('wallet')">Wallet</button></div></div>
 <section id="projects" class="box"><h2>Proyek</h2><input id="projectName" placeholder="Nama proyek"><select id="projectStatus"><option>Rencana</option><option>Berjalan</option><option>Selesai</option></select><button onclick="addProject()">Tambah</button><div id="projectItems"></div></section>
 <section id="ideas" class="box hidden"><h2>GOLD STUDIO</h2><input id="ideaTitle" placeholder="Judul ide"><textarea id="ideaDesc" placeholder="Deskripsi"></textarea><button onclick="addIdea()">Simpan ide</button><div id="ideaItems"></div></section>
 <section id="ai" class="box hidden"><h2>GOLD AI</h2><textarea id="prompt" placeholder="Apa yang ingin dibantu GOLD AI?"></textarea><button onclick="askAI()">Kirim</button><pre id="aiAnswer"></pre></section>
@@ -27,5 +27,27 @@ async function askAI(){ $('aiAnswer').textContent='Memproses…';try{let d=await
 async function invoice(){try{let d=await api('/wallet/invoice',{method:'POST',body:JSON.stringify({amount:Number($('amount').value)})});$('invoiceResult').innerHTML=`<p>Invoice dibuat. <a style="color:#d6b35c" href="${d.invoiceUrl}" target="_blank" rel="noopener">Buka halaman pembayaran</a></p>`}catch(e){$('invoiceResult').textContent=e.message}}
 async function loadLedger(){try{let d=await api('/wallet/ledger');$('ledger').innerHTML=d.items.map(x=>`<p>${esc(x.entry_type)} Rp ${Number(x.amount).toLocaleString('id-ID')} — ${esc(x.description)}</p>`).join('')||'<p>Belum ada transaksi terverifikasi.</p>'}catch(e){$('ledger').textContent=e.message}}
 function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function enablePush(){
+  const status=$('pushStatus'),button=$('pushButton');
+  try {
+    if(!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) throw Error('Browser ini belum mendukung notifikasi web. Pada iPhone, buka aplikasi melalui Safari lalu Tambahkan ke Layar Utama.');
+    if(!window.isSecureContext) throw Error('Notifikasi memerlukan koneksi HTTPS.');
+    const permission=await Notification.requestPermission();
+    if(permission!=='granted') throw Error('Izin notifikasi tidak diberikan. Ubah izin situs pada pengaturan browser.');
+    const keyData=await api('/push/public-key');
+    const registration=await navigator.serviceWorker.register('/sw.js');
+    const existing=await registration.pushManager.getSubscription();
+    const subscription=existing || await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(keyData.publicKey)});
+    await api('/push/subscribe',{method:'POST',body:JSON.stringify({subscription:subscription.toJSON()})});
+    status.textContent='Notifikasi aktif untuk perangkat ini. Pengiriman tetap bergantung pada konfigurasi server.';
+    button.textContent='Notifikasi Diaktifkan';
+  } catch(e) { status.textContent=e.message; }
+}
+function urlBase64ToUint8Array(value){
+  const padding='='.repeat((4-value.length%4)%4);
+  const raw=atob((value+padding).replace(/-/g,'+').replace(/_/g,'/'));
+  return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));
+}
+if('serviceWorker' in navigator && window.isSecureContext){navigator.serviceWorker.register('/sw.js').catch(()=>{});}
 handleAuthLink();boot();
 </script></body></html>
