@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs';
 import pg from 'pg';
 import crypto from 'node:crypto';
 import nodemailer from 'nodemailer';
+import webpush from 'web-push';
 
 const { Pool } = pg;
 const app = express();
@@ -16,6 +17,8 @@ const production = process.env.NODE_ENV === 'production';
 const origin = process.env.APP_ORIGIN;
 const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS && process.env.SMTP_FROM);
 const mailer = smtpConfigured ? nodemailer.createTransport({host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==='true',auth:{user:process.env.SMTP_USER,pass:process.env.SMTP_PASS}}) : null;
+const pushConfigured = Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY && process.env.VAPID_SUBJECT);
+if (pushConfigured) webpush.setVapidDetails(process.env.VAPID_SUBJECT, process.env.VAPID_PUBLIC_KEY, process.env.VAPID_PRIVATE_KEY);
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_SSL === 'true' ? { rejectUnauthorized: true } : false,
@@ -312,6 +315,68 @@ app.post('/api/wallet/xendit-callback',async(req,res)=>{
 app.get('/api/wallet/ledger',requireAuth,async(req,res)=>{
   const r=await pool.query('SELECT id,entry_type,amount,currency,description,created_at FROM wallet_ledger WHERE user_id=$1 ORDER BY created_at DESC',[req.userId]);
   res.json({items:r.rows});
+});
+
+/* WEB PUSH NOTIFICATIONS: browser subscriptions are private and bound to the signed-in account. */
+app.get('/api/push/status', requireAuth, async (_req,res) => {
+  if (!pushConfigured) return res.status(503).json({ready:false,reason:'VAPID_NOT_CONFIGURED',message:'Kunci notifikasi belum dipasang di server.'});
+  try {
+    await pool.query('SELECT id FROM push_subscriptions LIMIT 1');
+    return res.json({ready:true,message:'Konfigurasi notifikasi dan tabel database tersedia.'});
+  } catch {
+    return res.status(503).json({ready:false,reason:'PUSH_TABLE_NOT_READY',message:'Tabel notifikasi belum tersedia di database.'});
+  }
+});
+app.get('/api/push/public-key', (_req,res) => {
+  if (!pushConfigured) return res.status(503).json({error:'Notifikasi belum dikonfigurasi oleh pengelola.'});
+  res.setHeader('Cache-Control','public, max-age=300');
+  res.json({publicKey:process.env.VAPID_PUBLIC_KEY});
+});
+app.post('/api/push/subscribe', requireAuth, async (req,res) => {
+  if (!pushConfigured) return res.status(503).json({error:'Notifikasi belum dikonfigurasi oleh pengelola.'});
+  const s=req.body?.subscription;
+  const endpoint=typeof s?.endpoint==='string'?s.endpoint:'';
+  const p256dh=typeof s?.keys?.p256dh==='string'?s.keys.p256dh:'';
+  const auth=typeof s?.keys?.auth==='string'?s.keys.auth:'';
+  try {
+    const parsed=new URL(endpoint);
+    if(parsed.protocol!=='https:' || endpoint.length>2048 || p256dh.length>200 || auth.length>200) throw new Error('invalid');
+  } catch { return res.status(400).json({error:'Data langganan notifikasi tidak valid.'}); }
+  try {
+    await pool.query(`INSERT INTO push_subscriptions(user_id,endpoint,p256dh,auth_key)
+      VALUES($1,$2,$3,$4)
+      ON CONFLICT(endpoint) DO UPDATE SET user_id=EXCLUDED.user_id,p256dh=EXCLUDED.p256dh,auth_key=EXCLUDED.auth_key,updated_at=now()`,
+      [req.userId,endpoint,p256dh,auth]);
+    res.status(201).json({ok:true,message:'Perangkat berhasil didaftarkan untuk menerima notifikasi.'});
+  } catch { res.status(500).json({error:'Langganan notifikasi gagal disimpan.'}); }
+});
+app.delete('/api/push/subscribe', requireAuth, async (req,res) => {
+  const endpoint=typeof req.body?.endpoint==='string'?req.body.endpoint:'';
+  if(!endpoint || endpoint.length>2048) return res.status(400).json({error:'Endpoint tidak valid.'});
+  await pool.query('DELETE FROM push_subscriptions WHERE user_id=$1 AND endpoint=$2',[req.userId,endpoint]);
+  res.json({ok:true,message:'Langganan perangkat ini dinonaktifkan.'});
+});
+app.post('/api/push/broadcast', requireAuth, requireAdmin, async (req,res) => {
+  if(!pushConfigured) return res.status(503).json({error:'Notifikasi belum dikonfigurasi oleh pengelola.'});
+  const title=cleanText(req.body?.title,80);
+  const body=cleanText(req.body?.body,180);
+  const target=typeof req.body?.url==='string' && req.body.url.startsWith('/') && !req.body.url.startsWith('//') ? req.body.url : '/';
+  if(!title || !body) return res.status(400).json({error:'Judul dan isi notifikasi wajib diisi.'});
+  const subscriptions=await pool.query('SELECT id,endpoint,p256dh,auth_key FROM push_subscriptions');
+  const payload=JSON.stringify({title,body,url:target});
+  let sent=0,expired=0,failed=0;
+  for(const row of subscriptions.rows){
+    try {
+      await webpush.sendNotification({endpoint:row.endpoint,keys:{p256dh:row.p256dh,auth:row.auth_key}},payload,{TTL:60*60});
+      sent++;
+    } catch(error) {
+      if(error.statusCode===404 || error.statusCode===410){
+        await pool.query('DELETE FROM push_subscriptions WHERE id=$1',[row.id]);
+        expired++;
+      } else failed++;
+    }
+  }
+  res.json({ok:true,sent,expired,failed,total:subscriptions.rowCount});
 });
 
 app.use((err,_req,res,_next)=>{ console.error('Unhandled request error');res.status(500).json({error:'Terjadi kesalahan server.'}); });
